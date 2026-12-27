@@ -34,7 +34,19 @@ const now0 = Date.now();
 if (now0 > last) { log("deney bitti"); process.exit(0); }
 if (now0 < first - 15 * 60000) { log(`deney henüz başlamadı (${new Date(first).toISOString()})`); process.exit(0); }
 
-const CHROME = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser"].find(p => existsSync(p));
+const CHROME = process.env.CHROME_PATH || ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe"].find(p => existsSync(p));
+// TCDD bir makineyi engelleyebiliyor (sayfa açılır, istasyon listesi gelmez). Art arda 3 hata: aynı deneyi başka makine tipinde başlat.
+const RUNNERS = ["ubuntu-latest", "windows-latest", "ubuntu-24.04-arm"], HOP = +(process.env.HOP || 0);
+async function newMachine() {
+  const token = process.env.GH_TOKEN, repo = process.env.GITHUB_REPOSITORY; if (!token || !repo || HOP >= 3) return false;
+  const cur = process.env.RUNNER_LABEL || RUNNERS[0], next = RUNNERS[(Math.max(0, RUNNERS.indexOf(cur)) + 1) % RUNNERS.length];
+  const left = Math.max(5, Math.round((deadline - Date.now()) / 60000));
+  const r = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/probe.yml/dispatches`, { method: "POST",
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "content-type": "application/json" },
+    body: JSON.stringify({ ref: "main", inputs: { exp: EXP, train: TRAIN, service: SERVICE, loop: String(left), runner: next, hop: String(HOP + 1) } }) }).catch(e => ({ status: e.message }));
+  log(`makine engelli görünüyor; yeni makine istendi (${next}): ${r.status}`); return r.status === 204;
+}
 const browser = await chromium.launch({ args: ["--no-sandbox"], ...(CHROME ? { executablePath: CHROME } : {}) });
 let page = null, lastQueryAt = 0, pageReady = false, uses = 0;
 
@@ -58,11 +70,14 @@ async function query(name) {
   const before = await tableSig();
   const term = name.replace(/^İZMİR \(BASMANE\)$/, "BASMANE").replace(/ YHT$/, "").replace(/ GAR$/, "");
   const box = page.locator("input.dropdown-toggle").first();
-  await box.click(); await box.press("Control+A"); await box.pressSequentially(term, { delay: 40 });
+  await box.click().catch(e => { throw new Error("istasyon kutusu: " + e.message.split("\n")[0]); }); await box.press("Control+A"); await box.pressSequentially(term, { delay: 40 });
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  await page.locator(".dropdown-menu.show button.dropdown-item.station").filter({ hasText: new RegExp(`(^|\\s)${esc}\\s*$`) }).first().click();
-  await page.getByRole("button", { name: "Tüm Seferler" }).click();
-  await page.getByRole("button", { name: "Sorgula" }).click();
+  const option = page.locator(".dropdown-menu.show button.dropdown-item.station").filter({ hasText: new RegExp(`(^|\\s)${esc}\\s*$`) }).first();
+  await option.waitFor().catch(e => { throw new Error("istasyon seçeneği: " + e.message.split("\n")[0]); });
+  await option.click();
+  // "Tüm Seferler" varsayılan seçili; düğme bulunamazsa olduğu gibi devam
+  await page.getByText("Tüm Seferler", { exact: true }).first().click({ timeout: 3000 }).catch(() => {});
+  await page.getByRole("button", { name: "Sorgula" }).click().catch(e => { throw new Error("sorgula: " + e.message.split("\n")[0]); });
   await page.locator("table.b-table").first().waitFor();
   await page.waitForFunction(b => { const t = document.querySelector("table.b-table tbody"); return t && t.textContent.replace(/\s+/g, " ").slice(0, 4000) !== b; }, before, { timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(300);
@@ -87,7 +102,7 @@ async function send(slot, results) {
   } catch (e) { log("gönderilemedi:", e.message); }
 }
 
-const deadline = now0 + LOOP_MIN * 60000;
+const deadline = now0 + LOOP_MIN * 60000; let consec = 0;
 log(`deney ${EXP}: ${TRAIN} ${SERVICE}, pencere ±${WIN} dk, ${STEP} dk aralık, ${ST.length} istasyon`);
 while (Date.now() < deadline && Date.now() <= last) {
   const slot = Math.floor(Date.now() / (STEP * 60000)) * STEP * 60000;
@@ -96,9 +111,11 @@ while (Date.now() < deadline && Date.now() <= last) {
   const results = [];
   for (const s of due) {
     const t0 = Date.now();
-    try { const { rows, total } = await query(s.name); results.push({ i: s.i, st: s.name, ts: t0, ms: Date.now() - t0, ok: 1, total, rows }); }
-    catch (e) { pageReady = false; results.push({ i: s.i, st: s.name, ts: t0, ms: Date.now() - t0, ok: 0, err: e.message.split("\n")[0].slice(0, 200) }); log("  hata", s.name, e.message.split("\n")[0]); }
+    try { const { rows, total } = await query(s.name); results.push({ i: s.i, st: s.name, ts: t0, ms: Date.now() - t0, ok: 1, total, rows }); consec = 0; }
+    catch (e) { pageReady = false; consec++; results.push({ i: s.i, st: s.name, ts: t0, ms: Date.now() - t0, ok: 0, err: e.message.split("\n")[0].slice(0, 200) }); log("  hata", s.name, e.message.split("\n")[0]);
+      if (consec >= 3) break; }
   }
+  if (consec >= 3) { await send(slot, results); if (await newMachine()) { await browser.close(); process.exit(0); } consec = 0; }
   await send(slot, results);
   const next = slot + STEP * 60000;
   if (next >= deadline) break;
