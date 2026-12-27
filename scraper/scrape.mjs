@@ -64,7 +64,18 @@ async function machineInfo() {
 }
 const health = (ok, extra = {}) => { const e = { ts: Date.now(), ok: ok ? 1 : 0, ...extra }; HEALTH.push(e); return e; };
 const SHADOW = [];   // olay listesi (gölge) planları; sağlık kaydıyla birlikte gönderilir
+// 27 Ara 2026: zaman–mekân kaydı. TCDD'den gelen her istasyon cevabının tamamı (o istasyondaki bütün trenler) ek sorgu
+// yapmadan siteye gönderilir (/api/probe, deney adı "canli"); yönetimdeki Deney sekmesi bunlardan tablo kurar.
+const RAW = [];
+async function flushRaw() {
+  if (DRY || !SITE || !SECRET || !RAW.length) return;
+  const results = RAW.splice(0, 60);
+  try { const r = await fetch(SITE + "/api/probe", { method: "POST", headers: { "content-type": "application/json", "x-push-secret": SECRET },
+      body: JSON.stringify({ exp: "canli", slot: results[0].ts, raw: true, results }) });
+    if (!r.ok) log(`  ham kayıt gönderilemedi: ${r.status}`); } catch (e) { log("  ham kayıt gönderilemedi:", e.message); }
+}
 async function flushHealth() {
+  await flushRaw();
   if (DRY || !SITE || !SECRET || (!HEALTH.length && !SHADOW.length)) return;
   const events = HEALTH.splice(0, 100), shadow = SHADOW.splice(0, 300);
   try {
@@ -162,6 +173,7 @@ async function stationRows(browser, name, mode) {
     return out;
   });
   cache.set(key, { rows, at: Date.now() });
+  RAW.push({ st: name, ts: lastQueryAt, ms: Date.now() - lastQueryAt, ok: 1, total, mode: mode.split(" ")[0], rows: Object.values(rows).map(c => [c[0], c[3], c[4], c[2]]) });
   log(`  ${name} (${mode}): ${Object.keys(rows).length} tren`);
   return rows;
 }
