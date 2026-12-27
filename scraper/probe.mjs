@@ -56,12 +56,18 @@ async function open() {
     page.setDefaultTimeout(25000);
     await page.route("**/*", r => ["image", "font", "media"].includes(r.request().resourceType()) ? r.abort() : r.continue());
   }
-  // istasyon listesi sayfa açıldıktan sonra ayrı bir istekle gelir; gelmeden yazılırsa "Sonuç Bulunamadı" kalır
-  const pairs = page.waitForResponse(r => /station/i.test(r.url()), { timeout: 30000 }).catch(() => null);
-  await page.goto(PAGE, { waitUntil: "domcontentloaded" });
-  await page.getByRole("button", { name: "Sorgula" }).waitFor();
-  await pairs; await page.waitForLoadState("networkidle").catch(() => {}); await page.waitForTimeout(800);
-  pageReady = true; uses = 0;
+  // istasyon listesi sayfa açıldıktan sonra ayrı bir dosyadan gelir (train-where-station-pairs.json). Gelmeden yazılırsa
+  // kutuda "Sonuç Bulunamadı" kalır. Liste gelene kadar en çok 3 kez, aralarda bekleyerek sayfayı aç.
+  for (let k = 1; k <= 3; k++) {
+    const pairs = page.waitForResponse(r => /station-pairs/i.test(r.url()), { timeout: 30000 }).catch(() => null);
+    await page.goto(PAGE, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Sorgula" }).waitFor();
+    const r = await pairs, st = r ? r.status() : "yok";
+    await page.waitForLoadState("networkidle").catch(() => {}); await page.waitForTimeout(800);
+    if (r && r.ok()) { pageReady = true; uses = 0; if (k > 1) log(`  istasyon listesi ${k}. denemede geldi`); return; }
+    log(`  istasyon listesi gelmedi (${st}), ${k}. deneme`); await sleep(15000 * k);
+  }
+  throw new Error("istasyon listesi gelmedi");
 }
 const tableSig = () => page.evaluate(() => { const b = document.querySelector("table.b-table tbody"); return b ? b.textContent.replace(/\s+/g, " ").slice(0, 4000) : ""; }).catch(() => "");
 // istasyonu seç, "Tüm Seferler", sorgula; tüm satırları oku. Sayfa yeniden yüklenmez (60 sorguda bir tazelenir).
@@ -69,6 +75,7 @@ async function query(name) {
   const wait = MIN_GAP_MS - (Date.now() - lastQueryAt); if (wait > 0) await sleep(wait);
   lastQueryAt = Date.now();
   if (!pageReady || uses >= 60) await open();
+  else await page.getByRole("button", { name: "Sorgula" }).waitFor();
   uses++;
   const before = await tableSig();
   const term = name.replace(/^İZMİR \(BASMANE\)$/, "BASMANE").replace(/ YHT$/, "").replace(/ GAR$/, "");
