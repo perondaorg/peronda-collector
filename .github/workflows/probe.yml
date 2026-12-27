@@ -9,9 +9,12 @@ on:
       train: { description: "Tren no", required: false, default: "92009" }
       service: { description: "Sefer günü (kalkış)", required: false, default: "2026-12-28" }
       loop: { description: "Bu çalıştırmada kaç dakika", required: false, default: "55" }
+      runner: { description: "GitHub makine tipi", required: false, default: "ubuntu-latest" }
+      hop: { description: "Makine değişimi sayısı (deney kendisi doldurur)", required: false, default: "0" }
 
 permissions:
   contents: read
+  actions: write               # TCDD makineyi engellerse deney kendini başka makine tipinde yeniden başlatabilsin
 
 concurrency:
   group: probe
@@ -19,7 +22,7 @@ concurrency:
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +34,10 @@ jobs:
       - name: Bağımlılıklar
         working-directory: scraper
         run: npm ci --no-audit --no-fund
+      - name: Tarayıcı (Chrome yoksa)
+        if: runner.arch == 'ARM64'
+        working-directory: scraper
+        run: npx playwright-core install --with-deps chromium
       - name: İstasyonları sorgula ve siteye gönder
         working-directory: scraper
         env:
@@ -42,5 +49,8 @@ jobs:
           PROBE_WIN: "180"
           PROBE_STEP: "10"
           PROBE_WATCH: "92009|2026-12-28,22010|2026-12-27,22010|2026-12-28"
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_LABEL: ${{ inputs.runner || 'ubuntu-latest' }}
+          HOP: ${{ inputs.hop || '0' }}
           LOOP_MIN: ${{ inputs.loop || '55' }}
         run: node probe.mjs
