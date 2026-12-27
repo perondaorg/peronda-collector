@@ -1,0 +1,46 @@
+name: Deney - zaman mekan tablosu
+
+# 27 Ara 2026: Doğu Ekspresi 92009 (28 Aralık seferi) için istasyonları 10 dakikada bir sorgulayan ayrı deney.
+# Canlı toplayıcıdan (collect.yml) ayrı makinede ve ayrı kuyrukta çalışır. Başlatıcı: Cloudflare'deki rayda-cron (saat başı).
+on:
+  workflow_dispatch:
+    inputs:
+      exp: { description: "Deney adı (deneme için değiştirin)", required: false, default: "dogu-92009-2026-12-28" }
+      train: { description: "Tren no", required: false, default: "92009" }
+      service: { description: "Sefer günü (kalkış)", required: false, default: "2026-12-28" }
+      loop: { description: "Bu çalıştırmada kaç dakika", required: false, default: "55" }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: scraper/package-lock.json
+      - name: Bağımlılıklar
+        working-directory: scraper
+        run: npm ci --no-audit --no-fund
+      - name: İstasyonları sorgula ve siteye gönder
+        working-directory: scraper
+        env:
+          SITE_URL: ${{ vars.SITE_URL }}
+          PUSH_SECRET: ${{ secrets.PUSH_SECRET }}
+          PROBE_EXP: ${{ inputs.exp || 'dogu-92009-2026-12-28' }}
+          PROBE_TRAIN: ${{ inputs.train || '92009' }}
+          PROBE_SERVICE: ${{ inputs.service || '2026-12-28' }}
+          PROBE_WIN: "180"
+          PROBE_STEP: "10"
+          PROBE_WATCH: "92009|2026-12-28,22010|2026-12-27,22010|2026-12-28"
+          LOOP_MIN: ${{ inputs.loop || '55' }}
+        run: node probe.mjs
