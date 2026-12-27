@@ -73,7 +73,10 @@ async function query(name) {
   await box.click().catch(e => { throw new Error("istasyon kutusu: " + e.message.split("\n")[0]); }); await box.press("Control+A"); await box.pressSequentially(term, { delay: 40 });
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const option = page.locator(".dropdown-menu.show button.dropdown-item.station").filter({ hasText: new RegExp(`(^|\\s)${esc}\\s*$`) }).first();
-  await option.waitFor().catch(e => { throw new Error("istasyon seçeneği: " + e.message.split("\n")[0]); });
+  await option.waitFor().catch(async e => {
+    const dbg = await page.evaluate(() => ({ v: document.querySelector("input.dropdown-toggle")?.value, menus: [...document.querySelectorAll(".dropdown-menu")].map(m => m.className + ":" + m.textContent.replace(/\s+/g, " ").trim().slice(0, 120)).slice(0, 4), url: location.href, title: document.title, body: document.body.innerText.replace(/\s+/g, " ").slice(0, 200) })).catch(x => ({ err: x.message }));
+    log("  ayrıntı", JSON.stringify(dbg));
+    throw new Error("istasyon seçeneği: " + e.message.split("\n")[0]); });
   await option.click();
   // "Tüm Seferler" varsayılan seçili; düğme bulunamazsa olduğu gibi devam
   await page.getByText("Tüm Seferler", { exact: true }).first().click({ timeout: 3000 }).catch(() => {});
