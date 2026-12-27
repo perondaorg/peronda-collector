@@ -56,8 +56,11 @@ async function open() {
     page.setDefaultTimeout(25000);
     await page.route("**/*", r => ["image", "font", "media"].includes(r.request().resourceType()) ? r.abort() : r.continue());
   }
+  // istasyon listesi sayfa açıldıktan sonra ayrı bir istekle gelir; gelmeden yazılırsa "Sonuç Bulunamadı" kalır
+  const pairs = page.waitForResponse(r => /station/i.test(r.url()), { timeout: 30000 }).catch(() => null);
   await page.goto(PAGE, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Sorgula" }).waitFor();
+  await pairs; await page.waitForLoadState("networkidle").catch(() => {}); await page.waitForTimeout(800);
   pageReady = true; uses = 0;
 }
 const tableSig = () => page.evaluate(() => { const b = document.querySelector("table.b-table tbody"); return b ? b.textContent.replace(/\s+/g, " ").slice(0, 4000) : ""; }).catch(() => "");
@@ -73,6 +76,9 @@ async function query(name) {
   await box.click().catch(e => { throw new Error("istasyon kutusu: " + e.message.split("\n")[0]); }); await box.press("Control+A"); await box.pressSequentially(term, { delay: 40 });
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const option = page.locator(".dropdown-menu.show button.dropdown-item.station").filter({ hasText: new RegExp(`(^|\\s)${esc}\\s*$`) }).first();
+  // liste geç geldiyse bir kez daha yaz
+  if (!(await option.waitFor({ timeout: 8000 }).then(() => true).catch(() => false))) {
+    await page.waitForTimeout(2000); await box.click(); await box.press("Control+A"); await box.press("Backspace"); await box.pressSequentially(term, { delay: 60 }); }
   await option.waitFor().catch(async e => {
     const dbg = await page.evaluate(() => ({ v: document.querySelector("input.dropdown-toggle")?.value, menus: [...document.querySelectorAll(".dropdown-menu")].map(m => m.className + ":" + m.textContent.replace(/\s+/g, " ").trim().slice(0, 120)).slice(0, 4), url: location.href, title: document.title, body: document.body.innerText.replace(/\s+/g, " ").slice(0, 200) })).catch(x => ({ err: x.message }));
     log("  ayrıntı", JSON.stringify(dbg));
