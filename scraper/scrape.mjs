@@ -184,7 +184,7 @@ function makeQuery(browser, T, forceMode = null) {
   let gaveUp = false;                   // erken vazgeçme: bu kontrolde bir sorgu düştüyse kalanları sorma
   return async i => {
     if (gaveUp) return { kind: "skipped" };
-    const mode = forceMode || (i === T.LAST ? "Gelen Seferler" : "Giden Seferler");
+    const mode = forceMode || modeAt(T, i);
     let rows, he = null; const q0 = Date.now(), tr = `${T.no} ${T.name}` + (forceMode ? ` [${forceMode === "Gelen Seferler" ? "gelen" : "giden"}]` : "");
     try { rows = await stationRows(browser, T.stops[i].tcdd, mode); if (!lastFromCache) { he = health(true, { ms: Date.now() - q0, tr: (lastReused ? `${tr} (hızlı)` : tr) + (lastTrunc ? ` [eksik liste ${lastTrunc}]` : ""), st: T.stops[i].tcdd }); runOk++; consecFail = 0; } }
     catch (e) {
@@ -240,6 +240,12 @@ function makeQuery(browser, T, forceMode = null) {
     if (c.kind === "unknown" && (i === T.LAST || i === 0) && String(row[4]).trim() === "-" && ago(schedAt(T, i)) > 0) {
       log(`    ${T.no}@${T.stops[i].tcdd}: "-" ve tarifesi geçmiş -> ${i === 0 ? "kalktı" : "vardı"} sayıldı`); return { kind: "passed", inferred: true };
     }
+    // 28 Ara 2026: gece yarısını geçen seferlerde TCDD ara duraklarda hiç "GİTTİ" yazmıyor (0/148); tren geçince saati silip
+    // "-" yapıyor (gerçek geçişten ~5–10 dk sonra; 65 durumun 64'ünde Gelen listesindeki beklenen saatten sonra). Saat sütunu
+    // ve tarife 20 dk'dan fazla geçmişken "-" görülürse tren geçmiş sayılır (aynı kuralın hata payı kayıtta %0,7).
+    if (c.kind === "unknown" && i > 0 && i < T.LAST && String(row[4]).trim() === "-" && /^\d{2}:\d{2}$/.test(rowTime) && ago(rowTime) > 20 && ago(schedAt(T, i)) > 20) {
+      log(`    ${T.no}@${T.stops[i].tcdd}: "-" ve saati 20 dk'dan fazla geçmiş -> geçti sayıldı`); return { kind: "passed", inferred: true };
+    }
     // Beklenen saat çoktan geçmişse tren o istasyonu geçmiştir (TCDD bazen "GİTTİ" yazmayı unutuyor)
     if (c.kind === "expected") {
       // Geçmişte kalmış beklenen saat geçiş kanıtı değildir: TCDD rötarı öğrenene kadar tarifedeki saati gösterir
@@ -258,6 +264,11 @@ function makeQuery(browser, T, forceMode = null) {
     return res;
   };
 }
+
+// 28 Ara 2026 (zaman–mekân kaydı, 27–28 Ara): "Giden" listesinde Beklenen sütunu hiçbir satırda saat sütunundan farklı değil
+// (0/1.570), yani rötar taşımıyor; gerçek tahmin "Gelen" listesinde (aynı anda bakıldığında medyan 14 dk, gece yarısını geçen
+// seferlerde 42 dk daha geç). Bu yüzden kalkış istasyonu dışında her durakta varış listesi sorulur.
+const modeAt = (T, i) => (i === 0 ? "Giden Seferler" : "Gelen Seferler");
 
 const fmtMin = m => { m = ((m % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; };
 
@@ -439,7 +450,7 @@ async function runEvents(browser) {
     for (const y of ES.values()) {
       if (y === src || !y.T || y.arrived || y.due === Infinity || !Number.isInteger(y.next)) continue;
       for (let j = y.next; j <= Math.min(y.T.LAST, y.next + 2); j++) {
-        if (y.T.stops[j].tcdd !== name || (j === y.T.LAST ? "Gelen Seferler" : "Giden Seferler") !== mode) continue;
+        if (y.T.stops[j].tcdd !== name || modeAt(y.T, j) !== mode) continue;
         const rr = await makeQuery(browser, y.T)(j); if (!lastFromCache) break;
         const sch = schedAt(y.T, j), now3 = Date.now(), o = [];
         if (rr.kind === "passed" && !rr.inferred) {
@@ -606,15 +617,6 @@ async function runEvents(browser) {
         if (okBefore > 0 && consecFail <= 1) stErr[nm] = (stErr[nm] || 0) + 1;
         if (stErr[nm] >= 2) { BAD_STATIONS.add(nm); log(`  ${nm}: sorgulanamıyor, bu tur atlanacak`); skipAhead(); }
         else { x.err++; x.due = now2 + (x.err > 3 ? 10 : 2) * 60000; }
-      } else if (r.stale && i > 0 && i < T.LAST && !(x.gelen ||= {})[i] && ((x.stale ||= {})[i] || 0) >= 1
-                 && (async () => { x.gelen[i] = 1;
-                   // 25 Ara 2026 denemesi: kalkış listesi saati eskiyken varış listesi "GELDİ/GİTTİ" diyor mu? Sağlık kaydında "[gelen]"
-                   const g = await makeQuery(browser, T, "Gelen Seferler")(i);
-                   if (g.kind === "passed" && !g.inferred) { obs.push({ idx: i, sched: sch, kind: "passed", inferred: false }); x.last = i; x.empty = 0;
-                     x.next = Math.max(x.next, i + 1); x.checks = []; x.target = nextOpen(T, x.service, i + 1); x.due = x.target == null ? Infinity : now2;
-                     log(`  ${T.stops[i].tcdd}: varış listesi geldi diyor → geçti`); return true; }
-                   return false; })()) {
-        // varış listesinden geçiş görüldü (yukarıda işlendi)
       } else if (r.stale && ((x.stale ||= {})[i] || 0) < POLL_MAX) {
         // saati geçmiş beklenen değer: tren gecikmeli olabilir, TCDD saati birazdan güncelleyebilir. Hemen geçmek yerine
         // aynı durak 12 dk arayla en fazla 3 kez daha sorulur (gerçek saat ya da GİTTİ yakalanır), sonra ilerlenir.
@@ -627,7 +629,7 @@ async function runEvents(browser) {
         skipAhead();
       }
       if (obs.length && !await pushExp(x, obs)) break;
-      if (!r.error && r.kind !== "skipped") await shareStation(T.stops[i].tcdd, i === T.LAST ? "Gelen Seferler" : "Giden Seferler", x);
+      if (!r.error && r.kind !== "skipped") await shareStation(T.stops[i].tcdd, modeAt(T, i), x);
     } catch (e) { log(`  [olay] ${T.no}: beklenmeyen hata ${e.message}`); health(false, { tr: `${T.no} ${T.name}`, err: "olay: " + e.message }); x.due = Date.now() + 5 * 60000; }
   }
   if (!ended) await chainNext();               // süre doldu (ya da değişim hakkı bitti): bir sonraki tur sıraya girsin
@@ -687,7 +689,7 @@ async function runSide(browser) {
       if (now < sch) { nextDue = Math.min(nextDue, sch); continue; }                 // tarifeli saat gelmedi
       if (now > sch + Math.max(0, pick.delay || 0) * 60000 + SIDE.span) { gone.add(i); dropped = true; continue; }                            // 6 saat doldu, bırak
       if (lastQ[i] && now - lastQ[i] < SIDE.every) { nextDue = Math.min(nextDue, lastQ[i] + SIDE.every); continue; }
-      const mode = i === T.LAST ? "Gelen Seferler" : "Giden Seferler", q0 = Date.now();
+      const mode = modeAt(T, i), q0 = Date.now();
       try {
         const rows = await stationRows(browser, T.stops[i].tcdd, mode); lastQ[i] = Date.now(); did = true; sideOk++; sideFail = 0;
         const ts = Date.now(), out = Object.values(rows).map(c => ({ ts, st: T.stops[i].tcdd, tn: c[0], t: (String(c[3]).match(/\d{1,2}:\d{2}/) || [""])[0], v: String(c[4]).trim().slice(0, 30), f: c[0] === T.no ? 1 : 0, svc: c[0] === T.no ? svc : null, idx: c[0] === T.no ? i : null }));
