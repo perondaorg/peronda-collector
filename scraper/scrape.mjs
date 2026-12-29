@@ -503,11 +503,24 @@ async function runEvents(browser) {
         const x = { T: sv.T, service: sv.service, e: {}, q: 0, empty: 0, err: 0, arrived: !!(sv0?.arrived || sv0?.ended),
           last: Number.isInteger(sv0?.lastPassedIdx) ? sv0.lastPassedIdx : null,
           next: Number.isInteger(sv0?.nextIdx) ? sv0.nextIdx : null, delay: Number.isFinite(sv0?.delayMin) ? sv0.delayMin : 0,
-          fresh: sv0 && Date.now() - Date.parse(sv0.updatedAt) < 90 * 60000 };
+          fresh: sv0 && Date.now() - Date.parse(sv0.updatedAt) < 90 * 60000,
+          liveMs: Date.parse(sv0?.liveAt || sv0?.updatedAt || "") || 0 };
         if (!x.fresh || x.next == null) { x.locate = true; x.due = now; } else replan(x, now);
         ES.set(key, x);
       }
     }
+    // 29 Ara 2026: "veri eski" tetiklemeli ek sorgu. Seferin son canlı bilgisi (beklenen saat / geçiş) 9 dk'yı geçtiyse ve
+    // sıradaki sorgu daha 3 dk'dan uzaksa, hedef durağa tarife + rötara göre ≤30 dk kaldıysa o durak şimdi sorulur
+    // (TCDD beklenen saati varıştan ~27 dk önce yazıyor; daha uzaksa "-" döner, boşuna sorulmaz). Sefer başına 10 dk'da en çok bir kez.
+    { const t = Date.now();
+      for (const y of ES.values()) {
+        if (!y.T || y.arrived || y.target == null || y.due === Infinity || y.due - t <= 3 * 60000) continue;
+        if (t - (y.liveMs || 0) < 9 * 60000 || t - (y.extraAt || 0) < 10 * 60000) continue;
+        const eta = absMs(y.service, y.T.DEP + y.T.st[y.target].arr) + Math.max(0, y.delay || 0) * 60000;
+        if (eta - t > 30 * 60000 || eta - t < -5 * 60000) continue;
+        y.extraAt = t; y.due = t; y.checks = [];
+        log(`  [olay] ${y.T.no} veri ${Math.round((t - (y.liveMs || 0)) / 60000)} dk eski: ${y.T.stops[y.target].tcdd} şimdi soruluyor (ek sorgu)`);
+      } }
     const list = [...ES.values()].filter(x => x.T && !x.arrived && x.due !== Infinity).sort((a, b) => a.due - b.due);
     const x = list[0];
     if (!x || x.due > Date.now()) { await sleep(Math.max(5000, Math.min(60000, (x ? x.due : Date.now() + 60000) - Date.now()))); continue; }
@@ -586,6 +599,7 @@ async function runEvents(browser) {
       };
       if (r.kind === "expected" && r.time) {
         x.empty = 0; x.err = 0; x.e[i] = r.time; x.delay = Math.max(0, delayFrom(r.time, sch));
+        if (clockNear(r.time, now2) >= now2 - 60000) x.liveMs = now2;   // ileri saatli beklenen = canlı bilgi (sunucudaki liveAt ile aynı)
         obs.push({ idx: i, sched: sch, kind: "expected", time: r.time });
         const eAt = clockNear(r.time, now2), left = (eAt - now2) / 60000;
         x.checks = [];                                    // TCDD saati verdi; kaydırılmış ek kontrol gereksiz
@@ -615,7 +629,7 @@ async function runEvents(browser) {
         // "bilgi eski" kuralı yine 5 dk arayla en çok POLL_MAX kez sorar (GİTTİ ~16 dk, bazen 40+ dk gecikmeli yazılıyor).
         else { x.target = i; x.checks = []; x.due = now2 + POLL_MIN * 60000; }
       } else if (r.kind === "passed" || r.kind === "absent") {
-        if (r.kind === "passed") { obs.push({ idx: i, sched: sch, kind: "passed", inferred: !!r.inferred }); x.last = i; x.empty = 0; }
+        if (r.kind === "passed") { obs.push({ idx: i, sched: sch, kind: "passed", inferred: !!r.inferred }); x.last = i; x.empty = 0; x.liveMs = now2; }
         else x.empty++;
         if (x.empty > 2) { x.empty = 0; x.next = Math.max(x.next, estimateIndex(T, (now2 - absMs(x.service, T.DEP)) / 60000, x.delay)); replan(x, now2); log("  iki boş sonuç: tarife + rötarla ilerleniyor"); }
         else if (i >= T.LAST) { if (r.kind === "passed") { x.arrived = true; x.due = Infinity; } else { x.due = now2 + 5 * 60000; } }
