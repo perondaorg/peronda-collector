@@ -37,7 +37,8 @@ export const MID_GAP = 30;          // sıradaki sorgu bundan uzaksa arada bir a
 // TCDD'den hiç bilgi gelmeyen duraklar (formu kabul etmiyor ya da hep "-"); tur içinde yenileri eklenir
 export const BAD_STATIONS = new Set(["KOCATEPE", "DİLEK", "GEYİK", "İHSANLI", "KAYACIK", "TÜRKMENTEPE", "CANDOĞAN",
   "İNAY", "DEMİRLİKUYU"]);   // bu ikisi saat yerine hep "-" veriyor (4–6 Aralık kayıtları)
-export const nextOpen = (T, service, i) => { for (; i <= T.LAST; i++) if (!blindDay(T, service, passDate(T, service, i)) && !BAD_STATIONS.has(T.stops[i].tcdd)) return i; return null; };
+// 29 Ara 2026: kör gün (blindDay) artık atlanmıyor: Gelen listesiyle gece yarısı sonrası da bilgi geliyor
+export const nextOpen = (T, service, i) => { for (; i <= T.LAST; i++) if (!BAD_STATIONS.has(T.stops[i].tcdd)) return i; return null; };
 // istasyon i için kontrol saatleri: tarifeye göre (tren rötarı kapatmış olabilir) ve bilinen rötar kadar kaydırılmış
 export function stationChecks(T, service, i, delay) {
   const st = T.st[i], arr = epochOf(service, T, i === 0 ? st.dep : st.arr), L = (i === 0 ? ORIGIN_LEAD : LEAD_MIN) * 60000;

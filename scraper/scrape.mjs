@@ -12,7 +12,7 @@
 import { planEvents, LEAD_MIN, POLL_MIN, POLL_MAX, MID_GAP, nextOpen, stationChecks, BAD_STATIONS } from "./events.mjs";
 import { chromium } from "playwright-core";
 import { existsSync as fileExists } from "node:fs";
-import { TRAINS, activeServices, queryableRange, estimateIndex, findBoundary, classify, schedAt, istanbulNow, toMin, delayFrom, blindDay } from "./logic.mjs";
+import { TRAINS, activeServices, queryableRange, estimateIndex, findBoundary, classify, schedAt, istanbulNow, toMin, delayFrom, blindDay, passDate } from "./logic.mjs";
 
 const PAGE = process.env.TCDD_URL || "https://ebilet.tcddtasimacilik.gov.tr/trenim-nerede";
 const SITE = (process.env.SITE_URL || "").replace(/\/$/, "");
@@ -203,7 +203,7 @@ function makeQuery(browser, T, forceMode = null) {
     const ago = t => { let d = nowMin - toMin(t); if (d < -720) d += 1440; if (d > 720) d -= 1440; return d; };  // + : geçmişte
     if (!row) {
       // TCDD istasyon listesinden geçmiş trenleri bir süre sonra kaldırıyor: tarifesi geçmişse geçti say
-      if (ago(schedAt(T, i)) > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: listede yok, tarifesi geçmiş -> GİTTİ sayıldı`); return { kind: "passed", inferred: true }; }
+      if (ago(schedAt(T, i)) > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: listede yok, tarifesi geçmiş -> GİTTİ sayıldı`); return { kind: "passed", inferred: true, absent: true }; }
       log(`    ${T.no}@${T.stops[i].tcdd}: listede yok`); return { kind: "absent" };
     }
     const rowTime = (row[3].match(/\d{1,2}:\d{2}/) || [""])[0].padStart(5, "0");
@@ -523,7 +523,9 @@ async function runEvents(browser) {
     try {
       if (x.locate) {                           // konum bilinmiyor: bir kez ara (en çok 5 sorgu), sonra olay listesine dön
         const { lo, hi } = queryableRange(T, x.service, new Date());
-        if (lo === null || blindDay(T, x.service, istanbulNow().ymd)) { x.due = Date.now() + 30 * 60000; continue; }
+        // 29 Ara 2026: "kör gün" (her gün kalkmayan trenin ertesi güne düşen durakları) artık atlanmıyor; Gelen listesiyle
+        // gece yarısı sonrası da bilgi geliyor. TCDD gerçekten listelemiyorsa sorgu "-" / boş döner, aşağıdaki kurallar halleder.
+        if (lo === null) { x.due = Date.now() + 30 * 60000; continue; }
         const el = (Date.now() - absMs(x.service, T.DEP)) / 60000, start = Math.max(lo, Math.min(hi, estimateIndex(T, el, x.delay)));
         log(`[olay] ${T.no} ${T.name} [${x.service}] konum aranıyor: ${T.stops[start].tcdd}`);
         const r = await findBoundary(T, query, start, lo, hi, 5); x.q += r.queries;
@@ -563,8 +565,16 @@ async function runEvents(browser) {
         if (x.loops === 1 || x.loops % 50 === 0) log(`  [olay] ${T.no}: ${T.stops[i].tcdd} 60 sn içinde yeniden hedeflendi (${x.loops}), bekletiliyor`); continue; }
       x.lastI = i; x.lastAt = Date.now();
       log(`[olay] ${T.no} ${T.name} [${x.service}] ${T.stops[i].tcdd} (rötar ${x.delay})`);
-      const okBefore = runOk, r = await query(i); x.q++;
+      const okBefore = runOk; let r = await query(i); x.q++;
       const sch = schedAt(T, i), obs = [], now2 = Date.now();
+      // 29 Ara 2026: kör günde (trenin o gün kalkışı yok) "listede yok" geçiş kanıtı değildir: TCDD hiç listelemiyor olabilir
+      if (r.absent && blindDay(T, x.service, passDate(T, x.service, i))) r = { kind: "unknown" };
+      // 29 Ara 2026: beklenen saati görülmüş durakta saat silinip "-" yazıldıysa tren geçmiştir (13 saatlik kayıtta 103 vaka,
+      // "-" beklenen saatten ortalama 5 dk sonra; rötarlı trende geçişten önce "-" görülmedi, 81'de 0). 20 dk beklenmez;
+      // sunucu geçiş saati olarak beklenen saati yazar (merge: beklenen görülmüş çıkarım = gerçek geçiş).
+      if (r.kind === "unknown" && !r.error && i > 0 && x.e[i] && clockNear(x.e[i], now2) <= now2 + 60000) {
+        log(`  ${T.stops[i].tcdd}: beklenen ${x.e[i]} görülmüştü, şimdi "-" -> geçti sayıldı`); r = { kind: "passed", inferred: true };
+      }
       // burada bilgi yok: sıradaki durağı TARİFEDEKİ saatinde sor (hemen sormak zinciri son durağa kadar atlatıyordu);
       // son durak varıştan önce sorulmaz, varıştan 3 saat sonra hâlâ bilgi yoksa bırakılır
       const skipAhead = () => {
@@ -625,6 +635,14 @@ async function runEvents(browser) {
         // en az bu sorgu saati yapar (81270: Polatlı 13:19 kaydedilmişti, tren 13:23'te hâlâ gelmemişti)
         obs.push({ idx: i, sched: sch, kind: "pending", time: r.time || null });   // saat değiştiyse sunucu "canlı bilgi" sayar
         log(`  ${T.stops[i].tcdd}: bilgi eski, ${x.stale[i]}. tekrar ${POLL_MIN} dk sonra`);
+      } else if (!r.error && i > 0 && i < T.LAST && ((x.dash ||= {})[i] || 0) < 3
+                 && now2 < absMs(x.service, T.DEP + T.st[i].arr) + (Math.max(0, x.delay || 0) + 10) * 60000) {
+        // 29 Ara 2026: "-" ama tren buraya henüz varmamış olmalı (tarife + rötar + 10 dk geçmedi): TCDD beklenen saati varıştan
+        // ortalama ~27 dk önce (bazen 5 dk önce) yazıyor; erken sorulmuştur. Eskiden hemen sıradaki durağa geçiliyor, bu durak
+        // hiç sorulmuyordu ("seyrek sorgu" kaybı). Aynı durak tarife + rötarın 10 dk öncesinde (en az 5 dk sonra), en çok 3 kez daha sorulur.
+        x.dash[i] = (x.dash[i] || 0) + 1; x.target = i; x.checks = [];
+        x.due = Math.max(now2 + POLL_MIN * 60000, absMs(x.service, T.DEP + T.st[i].arr) + (Math.max(0, x.delay || 0) - LEAD_MIN) * 60000);
+        log(`  ${T.stops[i].tcdd}: "-" ama henüz erken, ${Math.round((x.due - now2) / 60000)} dk sonra yeniden (${x.dash[i]}/3)`);
       } else {                                  // "-" ya da tutarsız satır: burada bilgi yok, sıradaki durağa geç
         skipAhead();
       }
