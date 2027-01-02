@@ -247,13 +247,25 @@ function makeQuery(browser, T, forceMode = null) {
       log(`    ${T.no}@${T.stops[i].tcdd}: "-" ve saati 20 dk'dan fazla geçmiş -> geçti sayıldı`); return { kind: "passed", inferred: true };
     }
     // Beklenen saat çoktan geçmişse tren o istasyonu geçmiştir (TCDD bazen "GİTTİ" yazmayı unutuyor)
+    // 2 Oca 2027: rötarın referansı. Gelen listesinin saat sütunu TCDD'nin tarife VARIŞI (Uşak 01:59, Erzincan 16:20);
+    // eskiden beklenen saat bizim KALKIŞ saatimizle (Uşak 02:12, Erzincan 16:36) karşılaştırılıyor, rötar durakta bekleme
+    // kadar eksik çıkıyordu (72008 Uşak: 0 dk gösterildi, tren +18 geldi; 92009 Erzincan: +16, gerçek +32; iki yolcu bildirdi).
+    const tt = refSched(T, i, rowTime);
     if (c.kind === "expected") {
       // Geçmişte kalmış beklenen saat geçiş kanıtı değildir: TCDD rötarı öğrenene kadar tarifedeki saati gösterir
       // (8 Aralık, Doğu Ekspresi 5+ saat geç: Sarıkent/Şefaatli "05:32" gösterip "zamanında geçti" sayılmıştı).
-      if (ago(c.time) > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" geçmişte, bilgi eski`); return { kind: "unknown", stale: true, time: c.time }; }
+      // 2 Oca 2027: ama Gelen listesinde TCDD kendi hesapladığı (tarifeden farklı) beklenen saati geçtiği halde tren hâlâ
+      // listede bekleniyorsa tren henüz gelmemiştir: TCDD saati geriden günceller (72008 Uşak: 01:59→02:02→02:08, 02:08 beş
+      // dakika durdu, tren 02:17'de geldi). Bu durumda beklenen saat "şimdi" sayılır, rötar en az şimdi − tarife olur (1 saate kadar).
+      const stuck = ago(c.time);
+      if (stuck > 2 && i > 0 && stuck <= 60 && c.time !== rowTime && /^\d{2}:\d{2}$/.test(rowTime)) {
+        log(`    ${T.no}@${T.stops[i].tcdd}: beklenen ${c.time} geçti, tren hâlâ bekleniyor -> en az şimdi (${fmtMin(nowMin)})`);
+        return { kind: "expected", time: fmtMin(nowMin), floor: true, tt };
+      }
+      if (stuck > 3) { log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" geçmişte, bilgi eski`); return { kind: "unknown", stale: true, time: c.time, tt }; }
     }
     log(`    ${T.no}@${T.stops[i].tcdd}: "${row[4]}" -> ${c.kind}`);
-    return c;
+    return { ...c, tt };
     })();
     // sağlık kaydına TCDD'nin gösterdiği satır ve bizim yorumumuz (yönetim panelinde "Okunan" sütunu)
     if (he) {
@@ -270,6 +282,14 @@ function makeQuery(browser, T, forceMode = null) {
 // seferlerde 42 dk daha geç). Bu yüzden kalkış istasyonu dışında her durakta varış listesi sorulur.
 const modeAt = (T, i) => (i === 0 ? "Giden Seferler" : "Gelen Seferler");
 
+// 2 Oca 2027: bir duraktaki rötarın referans saati. Kalkış istasyonu (Giden listesi): tarifedeki kalkış. Diğer duraklar
+// (Gelen listesi): TCDD satırındaki tarife saati (varış); makul değilse (bizim varışımızdan 30 dk'dan fazla farklı) bizim varışımız.
+function refSched(T, i, rowTime) {
+  if (i === 0) return schedAt(T, 0);
+  const a = T.stops[i].a || schedAt(T, i);
+  if (/^\d{2}:\d{2}$/.test(rowTime || "")) { let d = toMin(rowTime) - toMin(a); if (d > 720) d -= 1440; if (d < -720) d += 1440; if (Math.abs(d) <= 30) return rowTime; }
+  return a;
+}
 const fmtMin = m => { m = ((m % 1440) + 1440) % 1440; return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`; };
 
 // ---- ana akış ----
@@ -345,7 +365,7 @@ async function quickCheck(T, query, guess, hi) {
   }
   const o = R != null ? obs.get(R) : null;
   return { ok: L != null || R != null, lastPassedIdx: L, nextIdx: R, nextExpected: o?.time || null,
-    delayMin: o?.time ? delayFrom(o.time, schedAt(T, R)) : null, arrived: L === T.LAST, queries: n,
+    delayMin: o?.time ? delayFrom(o.time, o.tt || refSched(T, R)) : null, arrived: L === T.LAST, queries: n,
     observations: [...obs.entries()].sort((a, b) => a[0] - b[0])
       .map(([idx, x]) => ({ idx, station: T.stops[idx].tcdd, sched: schedAt(T, idx), kind: x.kind, time: x.time || null, inferred: false })) };
 }
@@ -457,8 +477,8 @@ async function runEvents(browser) {
           o.push({ idx: j, sched: sch, kind: "passed", inferred: false }); y.last = j; y.next = Math.max(y.next, j + 1); y.empty = 0;
           log(`    (aynı liste) ${y.T.no}@${name}: GİTTİ → ilerledi`); replan(y, now3);
         } else if (rr.kind === "expected" && rr.time) {
-          o.push({ idx: j, sched: sch, kind: "expected", time: rr.time }); (y.e ||= {})[j] = rr.time;
-          if (j === y.next) y.delay = Math.max(0, delayFrom(rr.time, sch));
+          o.push({ idx: j, sched: rr.tt || sch, kind: "expected", time: rr.time }); (y.e ||= {})[j] = rr.time;
+          if (j === y.next) y.delay = Math.max(0, delayFrom(rr.time, rr.tt || sch));
           log(`    (aynı liste) ${y.T.no}@${name}: bekleniyor ${rr.time}`);
         }
         if (o.length) await pushExp(y, o);
@@ -598,9 +618,9 @@ async function runEvents(browser) {
         x.target = T.LAST; x.checks = []; x.due = Math.max(now2 + 10 * 60000, arr);
       };
       if (r.kind === "expected" && r.time) {
-        x.empty = 0; x.err = 0; x.e[i] = r.time; x.delay = Math.max(0, delayFrom(r.time, sch));
+        x.empty = 0; x.err = 0; x.e[i] = r.time; x.delay = Math.max(0, delayFrom(r.time, r.tt || sch));
         if (clockNear(r.time, now2) >= now2 - 60000) x.liveMs = now2;   // ileri saatli beklenen = canlı bilgi (sunucudaki liveAt ile aynı)
-        obs.push({ idx: i, sched: sch, kind: "expected", time: r.time });
+        obs.push({ idx: i, sched: r.tt || sch, kind: "expected", time: r.time });
         const eAt = clockNear(r.time, now2), left = (eAt - now2) / 60000;
         x.checks = [];                                    // TCDD saati verdi; kaydırılmış ek kontrol gereksiz
         // İleri bir durağın beklenen saati, aradaki durakların geçildiğini göstermez (her durak gelecek trenleri listeler).
@@ -629,7 +649,7 @@ async function runEvents(browser) {
         // "bilgi eski" kuralı yine 5 dk arayla en çok POLL_MAX kez sorar (GİTTİ ~16 dk, bazen 40+ dk gecikmeli yazılıyor).
         else { x.target = i; x.checks = []; x.due = now2 + POLL_MIN * 60000; }
       } else if (r.kind === "passed" || r.kind === "absent") {
-        if (r.kind === "passed") { obs.push({ idx: i, sched: sch, kind: "passed", inferred: !!r.inferred }); x.last = i; x.empty = 0; x.liveMs = now2; }
+        if (r.kind === "passed") { obs.push({ idx: i, sched: r.tt || refSched(T, i), kind: "passed", inferred: !!r.inferred }); x.last = i; x.empty = 0; x.liveMs = now2; }
         else x.empty++;
         if (x.empty > 2) { x.empty = 0; x.next = Math.max(x.next, estimateIndex(T, (now2 - absMs(x.service, T.DEP)) / 60000, x.delay)); replan(x, now2); log("  iki boş sonuç: tarife + rötarla ilerleniyor"); }
         else if (i >= T.LAST) { if (r.kind === "passed") { x.arrived = true; x.due = Infinity; } else { x.due = now2 + 5 * 60000; } }
